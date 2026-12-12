@@ -1,0 +1,1876 @@
+"""
+Eazy Donate — полный бот v2 (aiogram 3.x, Python 3.9+)
+Установка:   pip install aiogram
+
+Запуск:      python main_bot_v2.py
+"""
+import asyncio
+import json
+import logging
+import math
+import os
+import re
+import time
+from datetime import datetime, timedelta
+from typing import Optional
+
+from aiogram import BaseMiddleware, Bot, Dispatcher, F, types
+from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
+
+# ───────────────────────── НАСТРОЙКИ ─────────────────────────
+TOKEN = os.getenv("BOT_TOKEN", "9073547716:AAE_U008uwX5K2MdaFOCQqfV8G71lH2fiiY")
+
+# Обязательные каналы и группы (бот должен быть администратором в каждом из них)
+REQUIRED_CHANNELS = [
+    {
+        "chat_id": "@eazy_donate",
+        "url": "https://t.me/eazy_donate",
+        "label": "📢 Канал Eazy Donate",
+    },
+    {
+        "chat_id": -1005915550166,
+        "url": "https://t.me/+b8Bwbbri2To1ZWMx",
+        "label": "💬 Отзывы Eazy Donate",
+    },
+]
+
+ADMIN_ID = 9272769371
+ADMIN_IDS = [ADMIN_ID]  # можно добавить других админов: [9272769371, 111111111]
+CARD_NUMBER = "5614 6812 8429 4950"
+
+
+REF_BONUS = 1000          # бонус пригласившему после первого пополнения друга
+MIN_TOPUP = 1000          # минимальная сумма пополнения по чеку
+MAX_TOPUPS_PER_HOUR = 5   # лимит заявок на пополнение в час (антиспам)
+BACKUP_HOUR = 23          # во сколько (по времени сервера) присылать бэкап базы
+
+# Наценка: +5% для PUBG Mobile, +10% для остальных игр
+MARKUP_PERCENT = 10
+GAME_MARKUPS = {
+    "pubg": 5,
+    "freefire": 5,
+    "roblox": 0,
+}
+
+# Игры, для которых при покупке запрашиваются почта и код подтверждения
+EMAIL_CODE_GAMES = {"roblox", "fcmobile", "brawl", "clashroyale"}
+
+OTHER_PROMOS_TEXT = {
+    "ru": "💡 Также в этой игре у нас можно купить другие акции, которые есть в наличии — уточняйте у менеджера.",
+    "uz": "💡 Ushbu o'yinda mavjud bo'lgan boshqa aksiyalarni ham bizdan xarid qilishingiz mumkin — menejerdan aniqlang.",
+}
+
+DB_FILE = "database.json"
+
+GAMES_CATALOG = {
+    "pubg": {
+        "title": "🎯 PUBG Mobile",
+        "prompt": {
+            "ru": "Введи свой игровой ID (UID) из PUBG Mobile:",
+            "uz": "PUBG Mobile'dagi o'yin ID (UID) raqamingizni kiriting:",
+        },
+        "items": {
+            "pubg_30": ("30 UC", 5750),
+            "pubg_60": ("60 UC", 11500),
+            "pubg_325": ("300 + 25 UC", 57500),
+            "pubg_660": ("600 + 60 UC", 115000),
+            "pubg_1800": ("1500 + 300 UC", 287500),
+            "pubg_3850": ("3000 + 850 UC", 575000),
+            "pubg_8100": ("6000 + 2100 UC", 1150000),
+            "pubg_16200": ("12000 + 4200 UC", 2300000),
+        },
+    },
+    "freefire": {
+        "title": "🔥 Free Fire",
+        "prompt": {
+            "ru": "Введи свой Player ID (UID) из Free Fire:",
+            "uz": "Free Fire'dagi Player ID (UID) raqamingizni kiriting:",
+        },
+        "items": {
+            "ff_110": ("110 Diamonds", 11100),
+            "ff_341": ("341 Diamonds", 33900),
+            "ff_572": ("572 Diamonds", 54800),
+            "ff_1166": ("1166 Diamonds", 108100),
+            "ff_2398": ("2398 Diamonds", 214000),
+            "ff_6160": ("6160 Diamonds", 539400),
+            "ff_wlite": ("Weekly Lite", 5300),
+            "ff_wmem": ("Weekly Membership", 21700),
+            "ff_mmem": ("Monthly Membership", 77900),
+            "ff_lvl6": ("Level Up Package 6", 4200),
+            "ff_lvl10": ("Level Up Package 10", 7400),
+            "ff_lvl15": ("Level Up Package 15", 7400),
+            "ff_lvl20": ("Level Up Package 20", 7400),
+            "ff_lvl25": ("Level Up Package 25", 7400),
+            "ff_lvl30": ("Level Up Package 30", 10600),
+        },
+    },
+    "standoff2": {
+        "title": "💣 Standoff 2",
+        "prompt": {
+            "ru": "Введи свой игровой ID из Standoff 2:",
+            "uz": "Standoff 2'dagi o'yin ID raqamingizni kiriting:",
+        },
+        "items": {
+            "so2_100": ("100 G", 19300),
+            "so2_500": ("500 G", 80800),
+            "so2_1000": ("1000 G", 145500),
+            "so2_3000": ("3000 G", 323500),
+        },
+    },
+    "mlbb": {
+        "title": "⚔️ Mobile Legends",
+        "prompt": {
+            "ru": "Введи свой User ID и Zone ID (например: 123456789 (1234)):",
+            "uz": "User ID va Zone ID ni kiriting (masalan: 123456789 (1234)):",
+        },
+        "items": {
+            "ml_78_8": ("78+8 алмазов", 17800),
+            "ml_156_16": ("156+16 алмазов", 35000),
+            "ml_234_23": ("234+23 алмаза", 51300),
+            "ml_625_81": ("625+81 алмаз", 138300),
+            "ml_1860_335": ("1860+335 алмазов", 418900),
+            "ml_3099_589": ("3099+589 алмазов", 698700),
+            "ml_4649_883": ("4649+883 алмаза", 1048300),
+            "ml_7740_1548": ("7740+1548 алмазов", 1751900),
+            "ml_wep": ("Еженедельный элитный набор", 11300),
+            "ml_wdp": ("Недельный алмазный пропуск", 22100),
+            "ml_mep": ("Месячный элитный набор", 56400),
+            "ml_tp": ("Сумеречный пропуск", 115300),
+        },
+    },
+    "roblox": {
+        "title": "🧊 Roblox",
+        "prompt": {
+            "ru": "Введи почту от аккаунта Roblox для входа:",
+            "uz": "Roblox akkauntiga kirish uchun pochtangizni kiriting:",
+        },
+        "items": {
+            "rb_40": ("40 ROBUX", 7000),
+            "rb_80": ("80 ROBUX", 14000),
+            "rb_120": ("120 ROBUX", 21000),
+            "rb_160": ("160 ROBUX", 28000),
+            "rb_200": ("200 ROBUX", 35000),
+            "rb_240": ("240 ROBUX", 42000),
+            "rb_280": ("280 ROBUX", 49000),
+            "rb_320": ("320 ROBUX 🔥", 55000),
+            "rb_360": ("360 ROBUX", 60000),
+            "rb_400": ("400 ROBUX", 65000),
+            "rb_500": ("500 ROBUX", 72000),
+            "rb_540": ("540 ROBUX", 75000),
+            "rb_580": ("580 ROBUX", 79000),
+            "rb_620": ("620 ROBUX", 86000),
+            "rb_660": ("660 ROBUX", 93000),
+            "rb_700": ("700 ROBUX 🔥", 100000),
+            "rb_740": ("740 ROBUX", 107000),
+            "rb_780": ("780 ROBUX", 114000),
+            "rb_820": ("820 ROBUX", 120000),
+            "rb_860": ("860 ROBUX", 125000),
+            "rb_1000": ("1000 ROBUX", 130000),
+            "rb_1500": ("1500 ROBUX", 195000),
+            "rb_2000": ("2000 ROBUX", 260000),
+            "rb_3625": ("3625 ROBUX", 455000),
+            "rb_5250": ("5250 ROBUX", 650000),
+            "rb_11000": ("11000 ROBUX", 1300000),
+            "rb_24000": ("24000 ROBUX", 2600000),
+            "rb_plus": ("PLUS (1 мес)", 65000),
+            "rb_plus500": ("500 PLUS (1 мес)", 120000),
+            "rb_plus1000": ("1000 PLUS (1 мес)", 170000),
+            "rb_plus2000": ("2000 PLUS (1 мес)", 280000),
+        },
+    },
+    "codm": {
+        "title": "🔫 Call of Duty: Mobile",
+        "prompt": {
+            "ru": "Введи свой Player ID из Call of Duty: Mobile (в настройках -> Условия):",
+            "uz": "Call of Duty: Mobile'dagi Player ID raqamingizni kiriting (sozlamalar -> Shartlar):",
+        },
+        "items": {
+            "cod_80_80": ("80 + 80 CP", 14400),
+            "cod_400_400": ("400 + 400 CP", 71100),
+            "cod_800_800": ("800 + 800 CP", 142300),
+            "cod_2000_2000": ("2000 + 2000 CP", 355800),
+            "cod_4000_4000": ("4000 + 4000 CP", 710100),
+            "cod_8000_8000": ("8000 + 8000 CP", 1392900),
+            "cod_bp_basic": ("Базовый боевой пропуск", 45700),
+            "cod_bp_prem": ("Премиальный боевой пропуск", 105100),
+            "cod_bp_x3": ("Battle Pass Offer Tire X3", 73500),
+            "cod_bp_x6": ("Battle Pass Offer Tire X6", 163300),
+            "cod_bp_x17": ("Battle Pass Offer Tire X17", 252300),
+            "cod_lto": ("LIMITED TIME OFFER", 101800),
+            "cod_lagos": ("Lagos Fashion Week Offer", 213400),
+            "cod_bd6": ("Bonus Deals 6", 28000),
+            "cod_bd9": ("Bonus Deals 9", 58300),
+            "cod_bd12": ("Bonus Deals 12", 71100),
+            "cod_ruc": ("Rabate Upgrade Card", 58300),
+        },
+    },
+    "fcmobile": {
+        "title": "⚽ FC Mobile",
+        "prompt": {
+            "ru": "Введи почту от аккаунта FC Mobile / EA для входа:",
+            "uz": "FC Mobile / EA akkauntiga kirish uchun pochtangizni kiriting:",
+        },
+        "items": {
+            "fc_d40": ("40 + 40 бонус FC Points (на 1-й донат)", 7400),
+            "fc_d100": ("100 + 100 бонус FC Points (на 1-й донат)", 18000),
+            "fc_d500": ("500 + 500 бонус FC Points (на 1-й донат)", 90100),
+            "fc_d1000": ("1000 + 1000 бонус FC Points (на 1-й донат)", 180200),
+            "fc_d2000": ("2000 + 2000 бонус FC Points (на 1-й донат)", 360700),
+            "fc_d5000": ("5000 + 5000 бонус FC Points (на 1-й донат)", 901700),
+            "fc_d10000": ("10 000 + 10 000 бонус FC Points (на 1-й донат)", 1803600),
+            "fc_b40": ("40 FC Points", 7400),
+            "fc_b100": ("100 FC Points", 18000),
+            "fc_b500": ("500 + 20 бонус FC Points", 90100),
+            "fc_b1000": ("1000 + 70 бонус FC Points", 180200),
+            "fc_b2000": ("2000 + 200 бонус FC Points", 360700),
+            "fc_b5000": ("5000 + 750 бонус FC Points (5750)", 901700),
+            "fc_b10000": ("10 000 + 2000 бонус FC Points (12 000)", 1803600),
+            "fc_pass_pack": ("Комплект билетов звездного премиум-абонемента (+20%)", 360700),
+            "fc_pass": ("Билет звездного премиум-абонемента", 180200),
+        },
+    },
+    "brawl": {
+        "title": "⭐ Brawl Stars",
+        "prompt": {
+            "ru": "Введи почту от Supercell ID для входа в Brawl Stars:",
+            "uz": "Brawl Stars'ga kirish uchun Supercell ID pochtangizni kiriting:",
+        },
+        "items": {
+            "bs_30": ("30 кристаллов", 14600),
+            "bs_80": ("80 кристаллов", 36100),
+            "bs_170": ("170 кристаллов", 73600),
+            "bs_360": ("360 кристаллов (+36 бонус)", 147200),
+            "bs_950": ("950 кристаллов (+95 бонус)", 374800),
+            "bs_2000": ("2000 кристаллов (+200 бонус)", 736300),
+            "bs_pass": ("Brawl Pass", 66900),
+            "bs_pass_plus": ("Brawl Pass Plus", 100300),
+            "bs_pro_pass": ("Pro Pass", 180700),
+        },
+    },
+    "clashroyale": {
+        "title": "👑 Clash Royale",
+        "prompt": {
+            "ru": "Введи почту от Supercell ID для входа в Clash Royale:",
+            "uz": "Clash Royale'ga kirish uchun Supercell ID pochtangizni kiriting:",
+        },
+        "items": {
+            "cr_pass": ("Pass Royale", 127100),
+            "cr_80": ("Пригоршня кристаллов (80)", 5300),
+            "cr_500": ("Кошель кристаллов (500)", 30700),
+            "cr_1200": ("Ведро кристаллов (1 200)", 60200),
+            "cr_2500": ("Бочка кристаллов (2 500)", 120400),
+            "cr_6500": ("Тележка кристаллов (6 500)", 294500),
+            "cr_14000": ("Гора кристаллов (14 000)", 589000),
+        },
+    },
+}
+
+# ───────────────────────── ТЕКСТЫ (RU / UZ) ─────────────────────────
+TEXTS = {
+    "choose_lang": {
+        "ru": "🌐 Выберите язык / Tilni tanlang:",
+        "uz": "🌐 Выберите язык / Tilni tanlang:",
+    },
+    "lang_changed": {
+        "ru": "✅ Язык изменён: Русский",
+        "uz": "✅ Til o'zgartirildi: O'zbekcha",
+    },
+    "welcome": {
+        "ru": "Привет! Выбирай раздел в меню ниже: магазин игр, личный кабинет или поддержка.",
+        "uz": "Salom! Quyidagi menyudan bo'limni tanlang: o'yinlar do'koni, shaxsiy kabinet yoki yordam.",
+    },
+    "menu_shop": {"ru": "Магазин", "uz": "Do'kon"},
+    "menu_profile": {"ru": "Личный кабинет", "uz": "Shaxsiy kabinet"},
+    "menu_support": {"ru": "Поддержка", "uz": "Yordam"},
+    "menu_about": {"ru": "О боте", "uz": "Bot haqida"},
+    "btn_cancel": {"ru": "Отмена", "uz": "Bekor qilish"},
+    "about": {
+        "ru": "Магазин игровых валют и личный кабинет: пополнение баланса, быстрая выдача по ID, "
+              "промокоды и реферальная программа.",
+        "uz": "O'yin valyutalari do'koni va shaxsiy kabinet: balansni to'ldirish, ID bo'yicha tez yetkazib "
+              "berish, promokodlar va referal dasturi.",
+    },
+    "cancel_order": {
+        "ru": "Покупка отменена, деньги не списаны.",
+        "uz": "Xarid bekor qilindi, pul yechilmadi.",
+    },
+    "cancel_topup": {"ru": "Пополнение отменено.", "uz": "To'ldirish bekor qilindi."},
+    "cancel_support": {"ru": "Обращение отменено.", "uz": "Murojaat bekor qilindi."},
+    "cancel_promo": {"ru": "Ввод промокода отменён.", "uz": "Promokod kiritish bekor qilindi."},
+    "cancel_menu": {"ru": "Главное меню.", "uz": "Asosiy menyu."},
+    "banned": {"ru": "🚫 Доступ к боту ограничен.", "uz": "🚫 Botdan foydalanish cheklangan."},
+    # подписка
+    "sub_required": {
+        "ru": "📢 Чтобы пользоваться ботом, вступи в канал и группу ниже, затем нажми «Проверить».",
+        "uz": "📢 Botdan foydalanish uchun quyidagi kanal va guruhga a'zo bo'ling, so'ng «Tekshirish» tugmasini bosing.",
+    },
+    "btn_check": {"ru": "✅ Проверить", "uz": "✅ Tekshirish"},
+    "sub_not_yet": {
+        "ru": "Ты ещё не вступил в канал или группу.",
+        "uz": "Siz hali kanal yoki guruhga a'zo bo'lmagansiz.",
+    },
+    "sub_ok": {"ru": "✅ Спасибо! Подписка подтверждена.", "uz": "✅ Rahmat! Obuna tasdiqlandi."},
+    # магазин
+    "shop_title": {
+        "ru": "🎮 Магазин игр\n\nТвой баланс: {balance}\nВыбери игру:",
+        "uz": "🎮 O'yinlar do'koni\n\nBalansingiz: {balance}\nO'yinni tanlang:",
+    },
+    "game_title": {
+        "ru": "{title}\n\nТвой баланс: {balance}\nВыбери пакет:",
+        "uz": "{title}\n\nBalansingiz: {balance}\nPaketni tanlang:",
+    },
+    "back_games": {"ru": "⬅️ Назад к играм", "uz": "⬅️ O'yinlarga qaytish"},
+    "back_profile": {"ru": "⬅️ Назад в кабинет", "uz": "⬅️ Kabinetga qaytish"},
+    "game_not_found": {"ru": "Игра не найдена.", "uz": "O'yin topilmadi."},
+    "item_not_found": {"ru": "Товар не найден.", "uz": "Mahsulot topilmadi."},
+    "not_enough": {
+        "ru": "Не хватает средств! Нужно ещё {need}.",
+        "uz": "Mablag' yetarli emas! Yana {need} kerak.",
+    },
+    "picked": {
+        "ru": "🛒 Выбрано: {game} — {item} ({price})\n\n{warn}\n{prompt}\n"
+              "Чтобы отменить покупку — нажми «Отмена».",
+        "uz": "🛒 Tanlandi: {game} — {item} ({price})\n\n{warn}\n{prompt}\n"
+              "Xaridni bekor qilish uchun «Bekor qilish» tugmasini bosing.",
+    },
+    "warn_id": {
+        "ru": "⚠️ Проверьте своё ID перед покупкой товара!",
+        "uz": "⚠️ Xarid qilishdan oldin ID raqamingizni tekshiring!",
+    },
+    "warn_email": {
+        "ru": "⚠️ Проверьте данные перед покупкой товара!",
+        "uz": "⚠️ Xarid qilishdan oldin ma'lumotlarni tekshiring!",
+    },
+    "invalid_email": {
+        "ru": "Пожалуйста, введи корректную почту от аккаунта (или нажми «Отмена»).",
+        "uz": "Iltimos, to'g'ri pochta manzilini kiriting (yoki «Bekor qilish» tugmasini bosing).",
+    },
+    "email_ok": {
+        "ru": "Почта принята. Теперь введи код подтверждения из письма или SMS (или нажми «Отмена»).",
+        "uz": "Pochta qabul qilindi. Endi xat yoki SMS dagi tasdiqlash kodini kiriting (yoki «Bekor qilish»).",
+    },
+    "need_code": {
+        "ru": "Напиши код подтверждения текстом (или нажми «Отмена»).",
+        "uz": "Tasdiqlash kodini matn bilan yozing (yoki «Bekor qilish»).",
+    },
+    "need_details": {
+        "ru": "Напиши данные текстом (или нажми «Отмена»).",
+        "uz": "Ma'lumotlarni matn bilan yozing (yoki «Bekor qilish»).",
+    },
+    "order_no_money": {
+        "ru": "Недостаточно средств на балансе.",
+        "uz": "Balansda mablag' yetarli emas.",
+    },
+    "order_created": {
+        "ru": "✅ Заказ #{id} оформлен!\n\n• Товар: {game} — {item}\n• Данные: {details}\n"
+              "• Списано: {price}\n• Текущий баланс: {balance}\n\n"
+              "Заявка отправлена администратору для выдачи.",
+        "uz": "✅ Buyurtma #{id} rasmiylashtirildi!\n\n• Mahsulot: {game} — {item}\n• Ma'lumotlar: {details}\n"
+              "• Yechildi: {price}\n• Joriy balans: {balance}\n\n"
+              "Buyurtma bajarilishi uchun administratorga yuborildi.",
+    },
+    "order_done_user": {
+        "ru": "✅ Заказ #{id} выполнен: {game} — {item}.\nСпасибо за покупку! 🙌",
+        "uz": "✅ Buyurtma #{id} bajarildi: {game} — {item}.\nXarid uchun rahmat! 🙌",
+    },
+    "order_refund_user": {
+        "ru": "↩️ Заказ #{id} отменён, {price} возвращено на баланс.",
+        "uz": "↩️ Buyurtma #{id} bekor qilindi, {price} balansga qaytarildi.",
+    },
+    # кабинет
+    "not_set": {"ru": "не указан", "uz": "ko'rsatilmagan"},
+    "profile": {
+        "ru": "👤 Личный кабинет\n\n• Имя: {name}\n• Username: {username}\n• ID: {id}\n"
+              "• 💰 Баланс: {balance}\n• 🛒 Покупок: {purchases}\n• 👥 Рефералы: {refs}\n"
+              "• 📩 Обращений в поддержку: {tickets}\n• 🌐 Язык: Русский",
+        "uz": "👤 Shaxsiy kabinet\n\n• Ism: {name}\n• Username: {username}\n• ID: {id}\n"
+              "• 💰 Balans: {balance}\n• 🛒 Xaridlar: {purchases}\n• 👥 Referallar: {refs}\n"
+              "• 📩 Yordamga murojaatlar: {tickets}\n• 🌐 Til: O'zbekcha",
+    },
+    "btn_topup": {"ru": "💳 Пополнить баланс", "uz": "💳 Balansni to'ldirish"},
+    "btn_refs": {"ru": "👥 Рефералы", "uz": "👥 Referallar"},
+    "btn_history": {"ru": "📜 История заказов", "uz": "📜 Buyurtmalar tarixi"},
+    "btn_promo": {"ru": "🎁 Промокод", "uz": "🎁 Promokod"},
+    "btn_lang": {"ru": "🌐 Язык", "uz": "🌐 Til"},
+    "history_empty": {
+        "ru": "📜 История заказов\n\nЗаказов пока нет.",
+        "uz": "📜 Buyurtmalar tarixi\n\nHozircha buyurtmalar yo'q.",
+    },
+    "history_title": {"ru": "📜 Последние заказы:\n\n", "uz": "📜 So'nggi buyurtmalar:\n\n"},
+    "st_new": {"ru": "⏳ в обработке", "uz": "⏳ jarayonda"},
+    "st_done": {"ru": "✅ выдан", "uz": "✅ berildi"},
+    "st_refunded": {"ru": "↩️ возврат", "uz": "↩️ qaytarildi"},
+    "ref_info": {
+        "ru": "👥 Реферальная система\n\n• Приглашено пользователей: {refs}\n"
+              "• Бонус: {bonus} за каждого друга после его первого пополнения\n• Твоя ссылка:\n{link}",
+        "uz": "👥 Referal tizimi\n\n• Taklif qilinganlar: {refs}\n"
+              "• Bonus: do'stingiz birinchi marta balansni to'ldirgach, har biri uchun {bonus}\n"
+              "• Sizning havolangiz:\n{link}",
+    },
+    "ref_new": {
+        "ru": "🎉 По твоей ссылке зарегистрировался новый пользователь ({name})!\n"
+              "Ты получишь {bonus}, когда он впервые пополнит баланс.",
+        "uz": "🎉 Havolangiz orqali yangi foydalanuvchi ro'yxatdan o'tdi ({name})!\n"
+              "U birinchi marta balansni to'ldirganda siz {bonus} olasiz.",
+    },
+    "ref_bonus": {
+        "ru": "🎉 Твой друг пополнил баланс! Тебе начислено {bonus}.",
+        "uz": "🎉 Do'stingiz balansni to'ldirdi! Sizga {bonus} berildi.",
+    },
+    # промокоды
+    "promo_ask": {"ru": "🎁 Введи промокод:", "uz": "🎁 Promokodni kiriting:"},
+    "promo_bad": {
+        "ru": "❌ Промокод не найден или закончился.",
+        "uz": "❌ Promokod topilmadi yoki tugagan.",
+    },
+    "promo_used": {
+        "ru": "Ты уже использовал этот промокод.",
+        "uz": "Siz bu promokoddan allaqachon foydalangansiz.",
+    },
+    "promo_ok": {
+        "ru": "🎉 Промокод активирован! +{bonus}\nБаланс: {balance}",
+        "uz": "🎉 Promokod faollashtirildi! +{bonus}\nBalans: {balance}",
+    },
+    # пополнение
+    "topup_menu": {
+        "ru": "💳 Пополнение баланса\n\nТекущий баланс: {balance}\nКарта для перевода: {card}\n\n"
+              "Выбери сумму или введи свою:",
+        "uz": "💳 Balansni to'ldirish\n\nJoriy balans: {balance}\nO'tkazma uchun karta: {card}\n\n"
+              "Summani tanlang yoki o'zingiznikini kiriting:",
+    },
+    "btn_custom": {"ru": "✍️ Ввести свою сумму", "uz": "✍️ O'z summamni kiritish"},
+    "ask_custom": {
+        "ru": "✍️ Введи сумму пополнения целым числом (минимум {min}), например: 15000",
+        "uz": "✍️ To'ldirish summasini butun son bilan kiriting (kamida {min}), masalan: 15000",
+    },
+    "amount_nan": {
+        "ru": "Напиши сумму обычным числом, например: 15000",
+        "uz": "Summani oddiy son bilan yozing, masalan: 15000",
+    },
+    "amount_min": {
+        "ru": "Минимальная сумма пополнения — {min}.",
+        "uz": "Minimal to'ldirish summasi — {min}.",
+    },
+    "card_instruction": {
+        "ru": "💳 Заявка на пополнение создана\n\n• Сумма к оплате: {amount}\n• Карта: {card}\n"
+              "• Получатель / метод: {holder}\n\nПереведи указанную сумму на карту и отправь сюда "
+              "скриншот / фото чека одним сообщением.\nЧтобы отменить — нажми «Отмена».",
+        "uz": "💳 To'ldirish uchun ariza yaratildi\n\n• To'lov summasi: {amount}\n• Karta: {card}\n"
+              "• Qabul qiluvchi / usul: {holder}\n\nKo'rsatilgan summani kartaga o'tkazing va "
+              "chekning skrinshoti / rasmini bitta xabar bilan yuboring.\nBekor qilish uchun «Bekor qilish» tugmasini bosing.",
+    },
+    "receipt_error": {
+        "ru": "Что-то пошло не так, создай заявку заново.",
+        "uz": "Xatolik yuz berdi, arizani qaytadan yarating.",
+    },
+    "receipt_sent": {
+        "ru": "✅ Чек отправлен на проверку! Ожидай подтверждения.",
+        "uz": "✅ Chek tekshiruvga yuborildi! Tasdiqlashni kuting.",
+    },
+    "receipt_invalid": {
+        "ru": "Пожалуйста, отправь именно скриншот / фото чека (или нажми «Отмена»).",
+        "uz": "Iltimos, aynan chekning skrinshoti / rasmini yuboring (yoki «Bekor qilish»).",
+    },
+    "receipt_dup": {
+        "ru": "❌ Этот чек уже был использован. Отправь актуальный чек или напиши в поддержку.",
+        "uz": "❌ Bu chek allaqachon ishlatilgan. Yangi chek yuboring yoki yordamga yozing.",
+    },
+    "rate_limit": {
+        "ru": "⏳ Слишком много заявок за последний час. Попробуй позже или напиши в поддержку.",
+        "uz": "⏳ So'nggi soatda arizalar juda ko'p. Keyinroq urinib ko'ring yoki yordamga yozing.",
+    },
+    "pay_ok_user": {
+        "ru": "✅ Твой платёж на сумму {amount} подтверждён! Новый баланс: {balance}.",
+        "uz": "✅ {amount} summadagi to'lovingiz tasdiqlandi! Yangi balans: {balance}.",
+    },
+    "pay_no_user": {
+        "ru": "❌ Заявка на пополнение на сумму {amount} отклонена. Если это ошибка — напиши в поддержку.",
+        "uz": "❌ {amount} summadagi to'ldirish arizasi rad etildi. Xato bo'lsa — yordamga yozing.",
+    },
+    "balance_changed": {
+        "ru": "💰 Твой баланс изменён на {amount}. Сейчас: {balance}",
+        "uz": "💰 Balansingiz {amount} ga o'zgartirildi. Hozir: {balance}",
+    },
+    # поддержка
+    "support_prompt": {
+        "ru": "Напиши свой вопрос или проблему одним сообщением. Я передам её в поддержку.\n"
+              "Чтобы выйти — нажми «Отмена».",
+        "uz": "Savolingiz yoki muammongizni bitta xabar bilan yozing. Men uni yordam xizmatiga yetkazaman.\n"
+              "Chiqish uchun «Bekor qilish» tugmasini bosing.",
+    },
+    "support_text_only": {
+        "ru": "Напиши свой вопрос текстом (или нажми «Отмена»).",
+        "uz": "Savolingizni matn bilan yozing (yoki «Bekor qilish»).",
+    },
+    "support_thanks": {
+        "ru": "Спасибо! Сообщение отправлено в поддержку.",
+        "uz": "Rahmat! Xabar yordam xizmatiga yuborildi.",
+    },
+    "support_reply": {
+        "ru": "💬 Ответ поддержки:\n\n{text}",
+        "uz": "💬 Yordam xizmati javobi:\n\n{text}",
+    },
+}
+
+
+def get_lang(user_id: int) -> str:
+    user = db["users"].get(user_id) or {}
+    lang = user.get("lang")
+    return lang if lang in ("ru", "uz") else "ru"
+
+
+def tr(user_id: int, key: str, **kwargs) -> str:
+    text = TEXTS[key][get_lang(user_id)]
+    return text.format(**kwargs) if kwargs else text
+
+
+def variants(key: str) -> set:
+    return {TEXTS[key]["ru"], TEXTS[key]["uz"]}
+
+
+dp = Dispatcher()
+bot: Optional[Bot] = None  # создаётся в main()
+
+
+# ───────────────────────── ВСПОМОГАТЕЛЬНОЕ ─────────────────────────
+def calc_price(base_price: int, game_key: Optional[str] = None) -> int:
+    markup = GAME_MARKUPS.get(game_key, MARKUP_PERCENT) if game_key else MARKUP_PERCENT
+    if markup <= 0:
+        return base_price
+    return math.ceil(base_price * (1 + markup / 100) / 100) * 100
+
+
+def format_sum(amount: int) -> str:
+    return f"{int(amount):,}".replace(",", " ") + " so'm"
+
+
+def now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+def today_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def is_admin(user_id: int) -> bool:
+    return user_id in ADMIN_IDS
+
+
+# ───────────────────────── БАЗА ДАННЫХ (JSON) ─────────────────────────
+def _empty_db() -> dict:
+    return {
+        "users": {},
+        "orders": {},
+        "topups": {},
+        "promos": {},
+        "promo_used": {},
+        "receipts": {},   # file_unique_id чека -> id заявки (защита от дублей)
+        "banned": [],
+        "meta": {"order_id": 0, "topup_id": 0},
+    }
+
+
+def load_db() -> dict:
+    base = _empty_db()
+    if not os.path.exists(DB_FILE):
+        return base
+    try:
+        with open(DB_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        try:
+            os.replace(DB_FILE, DB_FILE + ".bak")
+        except OSError:
+            pass
+        return base
+
+    if isinstance(raw, dict) and "users" in raw:
+        for key in base:
+            if key in raw:
+                base[key] = raw[key]
+        base["users"] = {int(k): v for k, v in base["users"].items()}
+        base["banned"] = [int(x) for x in base["banned"]]
+        base["meta"].setdefault("order_id", 0)
+        base["meta"].setdefault("topup_id", 0)
+    elif isinstance(raw, dict):
+        base["users"] = {int(k): v for k, v in raw.items() if str(k).isdigit()}
+    return base
+
+
+db = load_db()
+
+
+def save_db() -> None:
+    data = dict(db)
+    data["users"] = {str(k): v for k, v in db["users"].items()}
+    tmp = DB_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, DB_FILE)
+
+
+def get_user_data(user_id: int) -> dict:
+    users = db["users"]
+    if user_id not in users:
+        users[user_id] = {
+            "tickets": 0,
+            "balance": 0,
+            "referrals": 0,
+            "invited_by": None,
+            "purchases": 0,
+            "ref_paid": False,
+            "joined": today_str(),
+            "lang": None,
+        }
+        save_db()
+    else:
+        u = users[user_id]
+        u.setdefault("tickets", 0)
+        u.setdefault("balance", 0)
+        u.setdefault("referrals", 0)
+        u.setdefault("invited_by", None)
+        u.setdefault("purchases", 0)
+        u.setdefault("ref_paid", u.get("invited_by") is not None)
+    return users[user_id]
+
+
+# ───────────────────────── СОСТОЯНИЯ ─────────────────────────
+class SupportState(StatesGroup):
+    waiting_message = State()
+
+
+class TopupState(StatesGroup):
+    waiting_amount = State()
+    waiting_receipt = State()
+
+
+class OrderState(StatesGroup):
+    waiting_details = State()
+    waiting_email = State()
+    waiting_code = State()
+
+
+class PromoState(StatesGroup):
+    waiting_code = State()
+
+
+# ───────────────────────── MIDDLEWARE: БАН ─────────────────────────
+class BanMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        user = data.get("event_from_user")
+        if user and user.id in db["banned"] and not is_admin(user.id):
+            if isinstance(event, types.CallbackQuery):
+                try:
+                    await event.answer(tr(user.id, "banned"), show_alert=True)
+                except Exception:
+                    pass
+            elif isinstance(event, types.Message):
+                try:
+                    await event.answer(tr(user.id, "banned"))
+                except Exception:
+                    pass
+            return None
+        return await handler(event, data)
+
+
+dp.message.outer_middleware(BanMiddleware())
+dp.callback_query.outer_middleware(BanMiddleware())
+
+
+# ───────────────────────── КЛАВИАТУРЫ ─────────────────────────
+def main_menu(uid: int) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=tr(uid, "menu_shop")), KeyboardButton(text=tr(uid, "menu_profile"))],
+            [KeyboardButton(text=tr(uid, "menu_support")), KeyboardButton(text=tr(uid, "menu_about"))],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def cancel_menu(uid: int) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=tr(uid, "btn_cancel"))]],
+        resize_keyboard=True,
+    )
+
+
+def lang_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(text="🇷🇺 Русский", callback_data="lang:ru"),
+            InlineKeyboardButton(text="🇺🇿 O'zbekcha", callback_data="lang:uz"),
+        ]]
+    )
+
+
+def active_channels() -> list[dict]:
+    return [ch for ch in REQUIRED_CHANNELS if ch.get("chat_id") and ch.get("url")]
+
+
+def sub_keyboard(uid: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=ch["label"], url=ch["url"])]
+        for ch in active_channels()
+    ]
+    rows.append([InlineKeyboardButton(text=tr(uid, "btn_check"), callback_data="check_sub")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def games_menu() -> InlineKeyboardMarkup:
+    rows = []
+    game_keys = list(GAMES_CATALOG.keys())
+    for i in range(0, len(game_keys), 2):
+        row = []
+        for gk in game_keys[i: i + 2]:
+            row.append(
+                InlineKeyboardButton(
+                    text=GAMES_CATALOG[gk]["title"],
+                    callback_data=f"game:{gk}",
+                )
+            )
+        rows.append(row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def game_items_menu(uid: int, game_key: str) -> InlineKeyboardMarkup:
+    game_data = GAMES_CATALOG[game_key]
+    rows = []
+    for item_key, (item_title, base_price) in game_data["items"].items():
+        final_price = calc_price(base_price, game_key)
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=f"{item_title} — {format_sum(final_price)}",
+                    callback_data=f"pick:{game_key}:{item_key}",
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton(text=tr(uid, "back_games"), callback_data="back_games")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def profile_menu(uid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=tr(uid, "btn_topup"), callback_data="topup_menu"),
+                InlineKeyboardButton(text=tr(uid, "btn_refs"), callback_data="ref_info"),
+            ],
+            [
+                InlineKeyboardButton(text=tr(uid, "btn_history"), callback_data="history"),
+                InlineKeyboardButton(text=tr(uid, "btn_promo"), callback_data="promo"),
+            ],
+            [InlineKeyboardButton(text=tr(uid, "btn_lang"), callback_data="change_lang")],
+        ]
+    )
+
+
+def back_profile_kb(uid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=tr(uid, "back_profile"), callback_data="back_profile")]]
+    )
+
+
+def topup_menu(uid: int) -> InlineKeyboardMarkup:
+    rows = [
+        [
+            InlineKeyboardButton(text="+15 000", callback_data="req_15000"),
+            InlineKeyboardButton(text="+50 000", callback_data="req_50000"),
+            InlineKeyboardButton(text="+100 000", callback_data="req_100000"),
+        ],
+        [InlineKeyboardButton(text=tr(uid, "btn_custom"), callback_data="req_custom")],
+    ]
+    rows.append([InlineKeyboardButton(text=tr(uid, "back_profile"), callback_data="back_profile")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def admin_check_keyboard(topup_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"pay_ok:{topup_id}"),
+                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"pay_no:{topup_id}"),
+            ]
+        ]
+    )
+
+
+def admin_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Выдано", callback_data=f"done:{order_id}"),
+                InlineKeyboardButton(text="↩️ Вернуть деньги", callback_data=f"refund:{order_id}"),
+            ]
+        ]
+    )
+
+
+def format_profile_text(user: types.User) -> str:
+    data = get_user_data(user.id)
+    username = f"@{user.username}" if user.username else tr(user.id, "not_set")
+    return tr(
+        user.id, "profile",
+        name=user.full_name, username=username, id=user.id,
+        balance=format_sum(data["balance"]), purchases=data["purchases"],
+        refs=data["referrals"], tickets=data["tickets"],
+    )
+
+
+async def notify_admins(text: str, reply_markup=None) -> None:
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_message(admin, text, reply_markup=reply_markup)
+        except Exception as e:
+            logging.warning("Не удалось отправить админу %s: %s", admin, e)
+
+
+# ───────────────────────── ПОДПИСКА НА КАНАЛ / ГРУППУ ─────────────────────────
+async def is_subscribed(user_id: int) -> bool:
+    channels = active_channels()
+    if not channels or is_admin(user_id):
+        return True
+
+    for ch in channels:
+        chat_id = ch["chat_id"]
+        try:
+            member = await bot.get_chat_member(chat_id=chat_id, user_id=user_id)
+            if member.status in {
+                ChatMemberStatus.MEMBER,
+                ChatMemberStatus.ADMINISTRATOR,
+                ChatMemberStatus.CREATOR,
+            }:
+                continue
+            if member.status == ChatMemberStatus.RESTRICTED and getattr(member, "is_member", False):
+                continue
+            return False
+        except TelegramAPIError as e:
+            logging.warning("Проверка подписки на %s не удалась: %s", chat_id, e)
+            return False
+    return True
+
+
+async def ensure_sub(event) -> bool:
+    user = event.from_user
+    if await is_subscribed(user.id):
+        return True
+    msg = event.message if isinstance(event, types.CallbackQuery) else event
+    await msg.answer(tr(user.id, "sub_required"), reply_markup=sub_keyboard(user.id))
+    if isinstance(event, types.CallbackQuery):
+        await event.answer()
+    return False
+
+
+# ───────────────────────── БАЛАНС / ЗАКАЗЫ ─────────────────────────
+async def credit_balance(user_id: int, amount: int) -> dict:
+    """Начисляет баланс и выплачивает реферальный бонус за первое пополнение."""
+    user_data = get_user_data(user_id)
+    user_data["balance"] += amount
+
+    inviter_id = user_data.get("invited_by")
+    bonus_to = None
+    if inviter_id and not user_data.get("ref_paid"):
+        user_data["ref_paid"] = True
+        inviter = db["users"].get(inviter_id)
+        if inviter:
+            inviter["balance"] += REF_BONUS
+            bonus_to = inviter_id
+    save_db()
+
+    if bonus_to:
+        try:
+            await bot.send_message(bonus_to, tr(bonus_to, "ref_bonus", bonus=format_sum(REF_BONUS)))
+        except Exception:
+            pass
+    return user_data
+
+
+async def show_card_instruction(message_or_cb, state: FSMContext, amount: int):
+    uid = message_or_cb.from_user.id
+    await state.update_data(topup_amount=amount)
+    await state.set_state(TopupState.waiting_receipt)
+
+    text = tr(uid, "card_instruction", amount=format_sum(amount), card=CARD_NUMBER, holder=CARD_HOLDER)
+    if isinstance(message_or_cb, types.CallbackQuery):
+        await message_or_cb.message.answer(text, reply_markup=cancel_menu(uid))
+        await message_or_cb.answer()
+    else:
+        await message_or_cb.answer(text, reply_markup=cancel_menu(uid))
+
+
+async def finalize_order(
+    message: types.Message,
+    state: FSMContext,
+    details_text: str,
+    email: Optional[str] = None,
+    code: Optional[str] = None,
+):
+    order_data = await state.get_data()
+    game_title = order_data.get("game_title", "Game")
+    item_title = order_data.get("item_title", "Item")
+    price = int(order_data.get("price", 0))
+
+    user = message.from_user
+    user_data = get_user_data(user.id)
+
+    if price <= 0 or user_data["balance"] < price:
+        await state.clear()
+        await message.answer(tr(user.id, "order_no_money"), reply_markup=main_menu(user.id))
+        return
+
+    user_data["balance"] -= price
+    user_data["purchases"] += 1
+
+    db["meta"]["order_id"] += 1
+    order_id = db["meta"]["order_id"]
+    db["orders"][str(order_id)] = {
+        "id": order_id,
+        "user_id": user.id,
+        "game": game_title,
+        "item": item_title,
+        "price": price,
+        "details": details_text,
+        "status": "new",
+        "created": now_str(),
+    }
+    save_db()
+
+    username = f"@{user.username}" if user.username else "нет"
+    if email is not None or code is not None:
+        delivery_block = (
+            f"• Почта: {email or '-'}\n"
+            f"• Код подтверждения: {code or '-'}"
+        )
+    else:
+        delivery_block = f"• Данные для выдачи (ID): {details_text}"
+
+    admin_text = (
+        f"🛒 НОВЫЙ ЗАКАЗ #{order_id}\n\n"
+        f"• Игра: {game_title}\n"
+        f"• Товар: {item_title}\n"
+        f"• Цена: {format_sum(price)}\n"
+        f"{delivery_block}\n"
+        f"• Покупатель: {user.full_name} ({username})\n"
+        f"• ID покупателя: {user.id}\n"
+        f"• Остаток баланса: {format_sum(user_data['balance'])}"
+    )
+    await notify_admins(admin_text, reply_markup=admin_order_keyboard(order_id))
+
+    await state.clear()
+    await message.answer(
+        tr(
+            user.id, "order_created",
+            id=order_id, game=game_title, item=item_title, details=details_text,
+            price=format_sum(price), balance=format_sum(user_data["balance"]),
+        ),
+        reply_markup=main_menu(user.id),
+    )
+
+
+# ───────────────────────── /start, ЯЗЫК, ПОДПИСКА ─────────────────────────
+@dp.message(CommandStart())
+async def start(message: types.Message, state: FSMContext, command: CommandObject):
+    await state.clear()
+    user_id = message.from_user.id
+    is_new = user_id not in db["users"]
+    data = get_user_data(user_id)
+
+    if is_new and command and command.args and command.args.isdigit():
+        referrer_id = int(command.args)
+        if referrer_id != user_id and referrer_id in db["users"]:
+            data["invited_by"] = referrer_id
+            db["users"][referrer_id]["referrals"] += 1
+            save_db()
+            try:
+                await bot.send_message(
+                    referrer_id,
+                    tr(referrer_id, "ref_new", name=message.from_user.full_name, bonus=format_sum(REF_BONUS)),
+                )
+            except Exception:
+                pass
+
+    if data.get("lang") is None and "lang" in data:
+        await message.answer(TEXTS["choose_lang"]["ru"], reply_markup=lang_keyboard())
+        return
+
+    if not await ensure_sub(message):
+        return
+    await message.answer(tr(user_id, "welcome"), reply_markup=main_menu(user_id))
+
+
+@dp.callback_query(F.data.startswith("lang:"))
+async def set_language(callback: types.CallbackQuery, state: FSMContext):
+    lang = callback.data.split(":", 1)[1]
+    if lang not in ("ru", "uz"):
+        await callback.answer()
+        return
+    await state.clear()
+    uid = callback.from_user.id
+    get_user_data(uid)["lang"] = lang
+    save_db()
+
+    try:
+        await callback.message.edit_text(tr(uid, "lang_changed"))
+    except Exception:
+        pass
+    if not await ensure_sub(callback):
+        return
+    await callback.message.answer(tr(uid, "welcome"), reply_markup=main_menu(uid))
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "change_lang")
+async def change_language(callback: types.CallbackQuery):
+    await callback.message.answer(TEXTS["choose_lang"]["ru"], reply_markup=lang_keyboard())
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "check_sub")
+async def check_subscription(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+    if await is_subscribed(uid):
+        try:
+            await callback.message.edit_text(tr(uid, "sub_ok"))
+        except Exception:
+            pass
+        await callback.message.answer(tr(uid, "welcome"), reply_markup=main_menu(uid))
+        await callback.answer()
+    else:
+        await callback.answer(tr(uid, "sub_not_yet"), show_alert=True)
+
+
+# ───────────────────────── КНОПКИ ГЛАВНОГО МЕНЮ ─────────────────────────
+@dp.message(F.text.in_(variants("menu_shop")))
+async def open_shop(message: types.Message, state: FSMContext):
+    await state.clear()
+    if not await ensure_sub(message):
+        return
+    data = get_user_data(message.from_user.id)
+    await message.answer(
+        tr(message.from_user.id, "shop_title", balance=format_sum(data["balance"])),
+        reply_markup=games_menu(),
+    )
+
+
+@dp.message(F.text.in_(variants("menu_profile")))
+async def profile(message: types.Message, state: FSMContext):
+    await state.clear()
+    uid = message.from_user.id
+    await message.answer(format_profile_text(message.from_user), reply_markup=profile_menu(uid))
+
+
+@dp.message(F.text.in_(variants("menu_support")))
+async def support_start(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    await state.set_state(SupportState.waiting_message)
+    await message.answer(tr(uid, "support_prompt"), reply_markup=cancel_menu(uid))
+
+
+@dp.message(F.text.in_(variants("menu_about")))
+async def about(message: types.Message, state: FSMContext):
+    await state.clear()
+    uid = message.from_user.id
+    await message.answer(tr(uid, "about"), reply_markup=main_menu(uid))
+
+
+@dp.message(F.text.in_(variants("btn_cancel")))
+async def cancel_any(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    current = await state.get_state() or ""
+    await state.clear()
+    if current.startswith("OrderState"):
+        key = "cancel_order"
+    elif current.startswith("TopupState"):
+        key = "cancel_topup"
+    elif current.startswith("SupportState"):
+        key = "cancel_support"
+    elif current.startswith("PromoState"):
+        key = "cancel_promo"
+    else:
+        key = "cancel_menu"
+    await message.answer(tr(uid, key), reply_markup=main_menu(uid))
+
+
+# ───────────────────────── МАГАЗИН ─────────────────────────
+@dp.callback_query(F.data == "back_games")
+async def back_to_games(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    uid = callback.from_user.id
+    data = get_user_data(uid)
+    await callback.message.edit_text(
+        tr(uid, "shop_title", balance=format_sum(data["balance"])),
+        reply_markup=games_menu(),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("game:"))
+async def open_game_items(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+    game_key = callback.data.split(":", 1)[1]
+    if game_key not in GAMES_CATALOG:
+        await callback.answer(tr(uid, "game_not_found"), show_alert=True)
+        return
+
+    game_data = GAMES_CATALOG[game_key]
+    data = get_user_data(uid)
+    game_msg = (
+        tr(uid, "game_title", title=game_data["title"], balance=format_sum(data["balance"]))
+        + "\n\n"
+        + OTHER_PROMOS_TEXT[get_lang(uid)]
+    )
+    await callback.message.edit_text(
+        game_msg,
+        reply_markup=game_items_menu(uid, game_key),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("pick:"))
+async def pick_game_item(callback: types.CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    if not await ensure_sub(callback):
+        return
+
+    _, game_key, item_key = callback.data.split(":", 2)
+    game_data = GAMES_CATALOG.get(game_key)
+    if not game_data or item_key not in game_data["items"]:
+        await callback.answer(tr(uid, "item_not_found"), show_alert=True)
+        return
+
+    item_title, base_price = game_data["items"][item_key]
+    price = calc_price(base_price, game_key)
+    user_data = get_user_data(uid)
+
+    if user_data["balance"] < price:
+        need = price - user_data["balance"]
+        await callback.answer(tr(uid, "not_enough", need=format_sum(need)), show_alert=True)
+        return
+
+    await state.update_data(
+        game_key=game_key,
+        game_title=game_data["title"],
+        item_title=item_title,
+        price=price,
+    )
+
+    if game_key in EMAIL_CODE_GAMES:
+        await state.set_state(OrderState.waiting_email)
+        warn = tr(uid, "warn_email")
+    else:
+        await state.set_state(OrderState.waiting_details)
+        warn = tr(uid, "warn_id")
+
+    await callback.message.answer(
+        tr(
+            uid, "picked",
+            game=game_data["title"], item=item_title, price=format_sum(price),
+            warn=warn, prompt=game_data["prompt"][get_lang(uid)],
+        ),
+        reply_markup=cancel_menu(uid),
+    )
+    await callback.answer()
+
+
+@dp.message(OrderState.waiting_email)
+async def receive_order_email(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    email = (message.text or "").strip()
+    if not email or "@" not in email:
+        await message.answer(tr(uid, "invalid_email"))
+        return
+
+    await state.update_data(order_email=email)
+    await state.set_state(OrderState.waiting_code)
+    await message.answer(tr(uid, "email_ok"))
+
+
+@dp.message(OrderState.waiting_code)
+async def receive_order_code(message: types.Message, state: FSMContext):
+    code = (message.text or "").strip()
+    if not code:
+        await message.answer(tr(message.from_user.id, "need_code"))
+        return
+
+    data = await state.get_data()
+    email = data.get("order_email", "")
+    summary = f"Email: {email} | Code: {code}"
+    await finalize_order(message, state, summary, email=email, code=code)
+
+
+@dp.message(OrderState.waiting_details)
+async def complete_order(message: types.Message, state: FSMContext):
+    details = (message.text or "").strip()
+    if not details:
+        await message.answer(tr(message.from_user.id, "need_details"))
+        return
+
+    await finalize_order(message, state, details)
+
+
+# ───────────────────────── ЛИЧНЫЙ КАБИНЕТ ─────────────────────────
+@dp.callback_query(F.data == "back_profile")
+async def back_to_profile(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    await callback.message.edit_text(
+        format_profile_text(callback.from_user), reply_markup=profile_menu(callback.from_user.id)
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "history")
+async def order_history(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+    orders = [o for o in db["orders"].values() if o["user_id"] == uid]
+    orders.sort(key=lambda o: o["id"], reverse=True)
+    orders = orders[:10]
+
+    if not orders:
+        text = tr(uid, "history_empty")
+    else:
+        lines = [
+            f"#{o['id']} • {o['game']} — {o['item']}\n"
+            f"    {format_sum(o['price'])} • {tr(uid, 'st_' + o['status'])} • {o['created']}"
+            for o in orders
+            if o["status"] in ("new", "done", "refunded")
+        ]
+        text = tr(uid, "history_title") + "\n\n".join(lines)
+
+    await callback.message.edit_text(text, reply_markup=back_profile_kb(uid))
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "ref_info")
+async def show_referrals(callback: types.CallbackQuery):
+    uid = callback.from_user.id
+    bot_info = await bot.get_me()
+    data = get_user_data(uid)
+    ref_link = f"https://t.me/{bot_info.username}?start={uid}"
+
+    await callback.message.edit_text(
+        tr(uid, "ref_info", refs=data["referrals"], bonus=format_sum(REF_BONUS), link=ref_link),
+        reply_markup=back_profile_kb(uid),
+    )
+    await callback.answer()
+
+
+# ───────────────────────── ПРОМОКОДЫ ─────────────────────────
+@dp.callback_query(F.data == "promo")
+async def promo_start(callback: types.CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    await state.set_state(PromoState.waiting_code)
+    await callback.message.answer(tr(uid, "promo_ask"), reply_markup=cancel_menu(uid))
+    await callback.answer()
+
+
+@dp.message(PromoState.waiting_code)
+async def promo_apply(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    code = (message.text or "").strip().upper()
+    await state.clear()
+
+    promo = db["promos"].get(code)
+    if not promo or promo["uses_left"] <= 0:
+        await message.answer(tr(uid, "promo_bad"), reply_markup=main_menu(uid))
+        return
+
+    used = db["promo_used"].setdefault(str(uid), [])
+    if code in used:
+        await message.answer(tr(uid, "promo_used"), reply_markup=main_menu(uid))
+        return
+
+    used.append(code)
+    promo["uses_left"] -= 1
+    user_data = get_user_data(uid)
+    user_data["balance"] += promo["bonus"]
+    save_db()
+    await message.answer(
+        tr(uid, "promo_ok", bonus=format_sum(promo["bonus"]), balance=format_sum(user_data["balance"])),
+        reply_markup=main_menu(uid),
+    )
+
+
+# ───────────────────────── ПОПОЛНЕНИЕ ПО ЧЕКУ ─────────────────────────
+@dp.callback_query(F.data == "topup_menu")
+async def open_topup(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    uid = callback.from_user.id
+    data = get_user_data(uid)
+    await callback.message.edit_text(
+        tr(uid, "topup_menu", balance=format_sum(data["balance"]), card=CARD_NUMBER),
+        reply_markup=topup_menu(uid),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("req_") & ~F.data.endswith("custom"))
+async def fixed_topup_request(callback: types.CallbackQuery, state: FSMContext):
+    amount = int(callback.data.split("_")[1])
+    await show_card_instruction(callback, state, amount)
+
+
+@dp.callback_query(F.data == "req_custom")
+async def custom_topup_request(callback: types.CallbackQuery, state: FSMContext):
+    uid = callback.from_user.id
+    await state.set_state(TopupState.waiting_amount)
+    await callback.message.answer(
+        tr(uid, "ask_custom", min=MIN_TOPUP), reply_markup=cancel_menu(uid)
+    )
+    await callback.answer()
+
+
+@dp.message(TopupState.waiting_amount)
+async def process_custom_topup_amount(message: types.Message, state: FSMContext):
+    uid = message.from_user.id
+    text = (message.text or "").replace(" ", "")
+    if not text.isdigit():
+        await message.answer(tr(uid, "amount_nan"))
+        return
+
+    amount = int(text)
+    if amount < MIN_TOPUP:
+        await message.answer(tr(uid, "amount_min", min=format_sum(MIN_TOPUP)))
+        return
+
+    await show_card_instruction(message, state, amount)
+
+
+@dp.message(TopupState.waiting_receipt, F.photo | F.document)
+async def receive_receipt(message: types.Message, state: FSMContext):
+    user = message.from_user
+    uid = user.id
+    data = await state.get_data()
+    amount = int(data.get("topup_amount", 0))
+    if amount <= 0:
+        await state.clear()
+        await message.answer(tr(uid, "receipt_error"), reply_markup=main_menu(uid))
+        return
+
+    recent = sum(
+        1 for t in db["topups"].values()
+        if t["user_id"] == uid and t.get("ts", 0) > time.time() - 3600
+    )
+    if recent >= MAX_TOPUPS_PER_HOUR:
+        await state.clear()
+        await message.answer(tr(uid, "rate_limit"), reply_markup=main_menu(uid))
+        return
+
+    if message.photo:
+        file_id = message.photo[-1].file_id
+        unique_id = message.photo[-1].file_unique_id
+    else:
+        file_id = message.document.file_id
+        unique_id = message.document.file_unique_id
+
+    prev_id = db["receipts"].get(unique_id)
+    if prev_id is not None:
+        prev = db["topups"].get(str(prev_id))
+        if prev and prev["status"] in ("pending", "ok"):
+            await state.clear()
+            await message.answer(tr(uid, "receipt_dup"), reply_markup=main_menu(uid))
+            await notify_admins(
+                f"⚠️ Повторный чек!\n"
+                f"Пользователь {user.full_name} (ID: {uid}) отправил чек, который уже был "
+                f"в заявке #{prev_id} ({prev['status']})."
+            )
+            return
+
+    db["meta"]["topup_id"] += 1
+    topup_id = db["meta"]["topup_id"]
+    db["topups"][str(topup_id)] = {
+        "id": topup_id,
+        "user_id": uid,
+        "amount": amount,
+        "status": "pending",
+        "created": now_str(),
+        "ts": time.time(),
+    }
+    db["receipts"][unique_id] = topup_id
+    save_db()
+
+    username = f"@{user.username}" if user.username else "нет"
+    caption = (
+        f"🧾 Заявка на пополнение #{topup_id}\n\n"
+        f"• Пользователь: {user.full_name} ({username})\n"
+        f"• ID: {uid}\n"
+        f"• Сумма: {format_sum(amount)}\n"
+        f"• Карта: {CARD_NUMBER}"
+    )
+    for admin in ADMIN_IDS:
+        try:
+            if message.photo:
+                await bot.send_photo(
+                    admin, file_id, caption=caption, reply_markup=admin_check_keyboard(topup_id)
+                )
+            else:
+                await bot.send_document(
+                    admin, file_id, caption=caption, reply_markup=admin_check_keyboard(topup_id)
+                )
+        except Exception as e:
+            logging.warning("Не удалось отправить чек админу %s: %s", admin, e)
+
+    await state.clear()
+    await message.answer(tr(uid, "receipt_sent"), reply_markup=main_menu(uid))
+
+
+@dp.message(TopupState.waiting_receipt)
+async def invalid_receipt(message: types.Message):
+    await message.answer(tr(message.from_user.id, "receipt_invalid"))
+
+
+# ───────────────────────── ПОДДЕРЖКА ─────────────────────────
+@dp.message(SupportState.waiting_message)
+async def support_send(message: types.Message, state: FSMContext):
+    user = message.from_user
+    uid = user.id
+    if not message.text:
+        await message.answer(tr(uid, "support_text_only"))
+        return
+
+    data = get_user_data(uid)
+    data["tickets"] += 1
+    save_db()
+
+    username = f"@{user.username}" if user.username else "нет"
+    admin_text = (
+        "📩 Новое обращение в поддержку\n\n"
+        f"От: {user.full_name} ({username})\n"
+        f"ID: {uid}\n"
+        f"Сообщение:\n{message.text}\n\n"
+        "↩️ Чтобы ответить — сделай Reply на это сообщение."
+    )
+    await notify_admins(admin_text)
+
+    await state.clear()
+    await message.answer(tr(uid, "support_thanks"), reply_markup=main_menu(uid))
+
+
+# ───────────────────────── АДМИН: КНОПКИ ─────────────────────────
+@dp.callback_query(F.data.startswith("pay_ok:"))
+async def admin_approve_payment(callback: types.CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+
+    topup_id = callback.data.split(":", 1)[1]
+    topup = db["topups"].get(topup_id)
+    if not topup:
+        await callback.answer("Заявка не найдена.", show_alert=True)
+        return
+    if topup["status"] != "pending":
+        await callback.answer("Эта заявка уже обработана.", show_alert=True)
+        return
+
+    topup["status"] = "ok"
+    target_id = topup["user_id"]
+    amount = topup["amount"]
+    user_data = await credit_balance(target_id, amount)
+
+    try:
+        await bot.send_message(
+            target_id,
+            tr(target_id, "pay_ok_user", amount=format_sum(amount), balance=format_sum(user_data["balance"])),
+        )
+    except Exception:
+        pass
+
+    new_caption = (callback.message.caption or "") + "\n\n🟢 СТАТУС: ПОДТВЕРЖДЕНО"
+    await callback.message.edit_caption(caption=new_caption, reply_markup=None)
+    await callback.answer("Баланс начислен!")
+
+
+@dp.callback_query(F.data.startswith("pay_no:"))
+async def admin_reject_payment(callback: types.CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+
+    topup_id = callback.data.split(":", 1)[1]
+    topup = db["topups"].get(topup_id)
+    if not topup:
+        await callback.answer("Заявка не найдена.", show_alert=True)
+        return
+    if topup["status"] != "pending":
+        await callback.answer("Эта заявка уже обработана.", show_alert=True)
+        return
+
+    topup["status"] = "rejected"
+    save_db()
+
+    try:
+        await bot.send_message(
+            topup["user_id"],
+            tr(topup["user_id"], "pay_no_user", amount=format_sum(topup["amount"])),
+        )
+    except Exception:
+        pass
+
+    new_caption = (callback.message.caption or "") + "\n\n🔴 СТАТУС: ОТКЛОНЕНО"
+    await callback.message.edit_caption(caption=new_caption, reply_markup=None)
+    await callback.answer("Заявка отклонена.")
+
+
+@dp.callback_query(F.data.startswith("done:"))
+async def admin_order_done(callback: types.CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+
+    order = db["orders"].get(callback.data.split(":", 1)[1])
+    if not order:
+        await callback.answer("Заказ не найден.", show_alert=True)
+        return
+    if order["status"] != "new":
+        await callback.answer("Заказ уже обработан.", show_alert=True)
+        return
+
+    order["status"] = "done"
+    save_db()
+
+    try:
+        await bot.send_message(
+            order["user_id"],
+            tr(order["user_id"], "order_done_user", id=order["id"], game=order["game"], item=order["item"]),
+        )
+    except Exception:
+        pass
+
+    await callback.message.edit_text(
+        (callback.message.text or "") + "\n\n🟢 СТАТУС: ВЫДАНО", reply_markup=None
+    )
+    await callback.answer("Отмечено как выданное.")
+
+
+@dp.callback_query(F.data.startswith("refund:"))
+async def admin_order_refund(callback: types.CallbackQuery):
+    if not is_admin(callback.from_user.id):
+        await callback.answer("Нет прав.", show_alert=True)
+        return
+
+    order = db["orders"].get(callback.data.split(":", 1)[1])
+    if not order:
+        await callback.answer("Заказ не найден.", show_alert=True)
+        return
+    if order["status"] != "new":
+        await callback.answer("Заказ уже обработан.", show_alert=True)
+        return
+
+    order["status"] = "refunded"
+    user_data = get_user_data(order["user_id"])
+    user_data["balance"] += order["price"]
+    user_data["purchases"] = max(0, user_data["purchases"] - 1)
+    save_db()
+
+    try:
+        await bot.send_message(
+            order["user_id"],
+            tr(order["user_id"], "order_refund_user", id=order["id"], price=format_sum(order["price"])),
+        )
+    except Exception:
+        pass
+
+    await callback.message.edit_text(
+        (callback.message.text or "") + "\n\n🔴 СТАТУС: ВОЗВРАТ НА БАЛАНС", reply_markup=None
+    )
+    await callback.answer("Деньги возвращены.")
+
+
+# ───────────────────────── АДМИН: КОМАНДЫ ─────────────────────────
+ADMIN_ONLY = F.from_user.id.in_(ADMIN_IDS)
+
+
+@dp.message(Command("admin"), ADMIN_ONLY)
+async def admin_help(message: types.Message):
+    chs = ", ".join(str(c["chat_id"]) for c in active_channels()) or "выключена"
+    await message.answer(
+        "🔧 Админ-панель\n\n"
+        "/stats — статистика\n"
+        "/orders — необработанные заказы\n"
+        "/broadcast ТЕКСТ — рассылка всем\n"
+        "/addbalance ID СУММА — изменить баланс (можно минус)\n"
+        "/promo КОД БОНУС ЛИМИТ — создать промокод\n"
+        "   пример: /promo WELCOME 5000 100\n"
+        "/delpromo КОД — удалить промокод\n"
+        "/promos — список промокодов\n"
+        "/user ID — информация о пользователе\n"
+        "/ban ID — заблокировать\n"
+        "/unban ID — разблокировать\n"
+        "/backup — прислать файл базы сейчас\n\n"
+        "Ответ клиенту: сделай Reply на его обращение, заказ или чек.\n\n"
+        f"📢 Обязательная подписка: {chs}\n"
+        f"💾 Авто-бэкап: каждый день в {BACKUP_HOUR}:00"
+    )
+
+
+@dp.message(Command("stats"), ADMIN_ONLY)
+async def admin_stats(message: types.Message):
+    users = db["users"]
+    today = today_str()
+    new_today = sum(1 for u in users.values() if u.get("joined") == today)
+    total_balance = sum(u.get("balance", 0) for u in users.values())
+    ru = sum(1 for u in users.values() if u.get("lang") in (None, "ru"))
+    uz = sum(1 for u in users.values() if u.get("lang") == "uz")
+
+    valid = [o for o in db["orders"].values() if o["status"] != "refunded"]
+    total_sum = sum(o["price"] for o in valid)
+    today_orders = [o for o in valid if o["created"].startswith(today)]
+    today_sum = sum(o["price"] for o in today_orders)
+    pending = sum(1 for o in db["orders"].values() if o["status"] == "new")
+    pending_topups = sum(1 for t in db["topups"].values() if t["status"] == "pending")
+
+    await message.answer(
+        "📊 Статистика\n\n"
+        f"👥 Пользователей: {len(users)} (сегодня +{new_today})\n"
+        f"🌐 RU: {ru} • UZ: {uz}\n"
+        f"🚫 В бане: {len(db['banned'])}\n"
+        f"💰 Сумма на балансах: {format_sum(total_balance)}\n\n"
+        f"🛍 Заказов всего: {len(valid)} на {format_sum(total_sum)}\n"
+        f"📅 Сегодня: {len(today_orders)} на {format_sum(today_sum)}\n\n"
+        f"⏳ Ждут выдачи: {pending}\n"
+        f"🧾 Ждут проверки чека: {pending_topups}"
+    )
+
+
+@dp.message(Command("orders"), ADMIN_ONLY)
+async def admin_orders(message: types.Message):
+    pending = [o for o in db["orders"].values() if o["status"] == "new"]
+    if not pending:
+        await message.answer("Необработанных заказов нет ✅")
+        return
+    pending.sort(key=lambda o: o["id"])
+    for o in pending[:15]:
+        await message.answer(
+            f"🛒 Заказ #{o['id']}\n"
+            f"• {o['game']} — {o['item']}\n"
+            f"• Цена: {format_sum(o['price'])}\n"
+            f"• Данные: {o['details']}\n"
+            f"• ID покупателя: {o['user_id']}\n"
+            f"• Создан: {o['created']}",
+            reply_markup=admin_order_keyboard(o["id"]),
+        )
+
+
+@dp.message(Command("broadcast"), ADMIN_ONLY)
+async def admin_broadcast(message: types.Message, command: CommandObject):
+    if not command.args:
+        await message.answer("Использование: /broadcast ТЕКСТ")
+        return
+
+    ok = fail = 0
+    await message.answer("Рассылка запущена...")
+    for uid in list(db["users"].keys()):
+        if uid in db["banned"]:
+            continue
+        try:
+            await bot.send_message(uid, command.args)
+            ok += 1
+        except Exception:
+            fail += 1
+        await asyncio.sleep(0.05)
+    await message.answer(f"✅ Рассылка завершена.\nДоставлено: {ok}\nОшибок: {fail}")
+
+
+@dp.message(Command("addbalance"), ADMIN_ONLY)
+async def admin_add_balance(message: types.Message, command: CommandObject):
+    try:
+        uid_str, amount_str = (command.args or "").split()
+        uid, amount = int(uid_str), int(amount_str)
+    except ValueError:
+        await message.answer("Использование: /addbalance ID СУММА")
+        return
+
+    if uid not in db["users"]:
+        await message.answer("Такого пользователя нет в базе.")
+        return
+
+    user_data = get_user_data(uid)
+    user_data["balance"] += amount
+    save_db()
+    await message.answer(f"Готово. Новый баланс пользователя {uid}: {format_sum(user_data['balance'])}")
+    try:
+        await bot.send_message(
+            uid,
+            tr(uid, "balance_changed", amount=format_sum(amount), balance=format_sum(user_data["balance"])),
+        )
+    except Exception:
+        pass
+
+
+@dp.message(Command("promo"), ADMIN_ONLY)
+async def admin_create_promo(message: types.Message, command: CommandObject):
+    try:
+        code, bonus_str, limit_str = (command.args or "").split()
+        bonus, limit = int(bonus_str), int(limit_str)
+        if bonus <= 0 or limit <= 0:
+            raise ValueError
+    except ValueError:
+        await message.answer("Использование: /promo КОД БОНУС ЛИМИТ\nПример: /promo WELCOME 5000 100")
+        return
+
+    db["promos"][code.upper()] = {"bonus": bonus, "uses_left": limit}
+    save_db()
+    await message.answer(f"✅ Промокод {code.upper()} создан: +{format_sum(bonus)}, лимит активаций {limit}")
+
+
+@dp.message(Command("delpromo"), ADMIN_ONLY)
+async def admin_delete_promo(message: types.Message, command: CommandObject):
+    code = (command.args or "").strip().upper()
+    if code in db["promos"]:
+        del db["promos"][code]
+        save_db()
+        await message.answer(f"Промокод {code} удалён.")
+    else:
+        await message.answer("Такого промокода нет.")
+
+
+@dp.message(Command("promos"), ADMIN_ONLY)
+async def admin_list_promos(message: types.Message):
+    if not db["promos"]:
+        await message.answer("Промокодов пока нет.")
+        return
+    lines = [
+        f"• {code}: +{format_sum(p['bonus'])}, осталось {p['uses_left']}"
+        for code, p in db["promos"].items()
+    ]
+    await message.answer("🎁 Промокоды:\n\n" + "\n".join(lines))
+
+
+@dp.message(Command("user"), ADMIN_ONLY)
+async def admin_user_info(message: types.Message, command: CommandObject):
+    try:
+        uid = int((command.args or "").strip())
+    except ValueError:
+        await message.answer("Использование: /user ID")
+        return
+    u = db["users"].get(uid)
+    if not u:
+        await message.answer("Пользователь не найден.")
+        return
+    await message.answer(
+        f"👤 Пользователь {uid}\n"
+        f"• Баланс: {format_sum(u['balance'])}\n"
+        f"• Покупок: {u.get('purchases', 0)}\n"
+        f"• Рефералов: {u.get('referrals', 0)}\n"
+        f"• Пригласил: {u.get('invited_by') or '-'}\n"
+        f"• Язык: {u.get('lang') or 'ru (не выбран)'}\n"
+        f"• Регистрация: {u.get('joined', '-')}\n"
+        f"• В бане: {'да' if uid in db['banned'] else 'нет'}"
+    )
+
+
+@dp.message(Command("ban"), ADMIN_ONLY)
+async def admin_ban(message: types.Message, command: CommandObject):
+    try:
+        uid = int((command.args or "").strip())
+    except ValueError:
+        await message.answer("Использование: /ban ID")
+        return
+    if is_admin(uid):
+        await message.answer("Админа банить нельзя.")
+        return
+    if uid not in db["banned"]:
+        db["banned"].append(uid)
+        save_db()
+    await message.answer(f"🚫 Пользователь {uid} заблокирован.")
+
+
+@dp.message(Command("unban"), ADMIN_ONLY)
+async def admin_unban(message: types.Message, command: CommandObject):
+    try:
+        uid = int((command.args or "").strip())
+    except ValueError:
+        await message.answer("Использование: /unban ID")
+        return
+    if uid in db["banned"]:
+        db["banned"].remove(uid)
+        save_db()
+    await message.answer(f"✅ Пользователь {uid} разблокирован.")
+
+
+@dp.message(Command("backup"), ADMIN_ONLY)
+async def admin_backup(message: types.Message):
+    await send_backup()
+    await message.answer("💾 Бэкап отправлен.")
+
+
+# ───────────────────────── АДМИН: ОТВЕТ КЛИЕНТУ (Reply) ─────────────────────────
+USER_ID_RE = re.compile(r"^(?:•\s*)?ID(?: покупателя)?:\s*(\d+)\s*$", re.MULTILINE)
+
+
+@dp.message(F.reply_to_message, F.text, ADMIN_ONLY)
+async def admin_reply_to_user(message: types.Message):
+    src = message.reply_to_message.text or message.reply_to_message.caption or ""
+    match = USER_ID_RE.search(src)
+    if not match:
+        return
+    user_id = int(match.group(1))
+    try:
+        await bot.send_message(user_id, tr(user_id, "support_reply", text=message.text))
+        await message.answer("✅ Ответ отправлен клиенту.")
+    except Exception:
+        await message.answer("❌ Не удалось отправить (клиент мог заблокировать бота).")
+
+
+# ───────────────────────── БЭКАП ─────────────────────────
+async def send_backup() -> None:
+    if not os.path.exists(DB_FILE):
+        return
+    save_db()
+    for admin in ADMIN_IDS:
+        try:
+            await bot.send_document(
+                admin,
+                FSInputFile(DB_FILE, filename=f"database_{today_str()}.json"),
+                caption=f"💾 Бэкап базы • {now_str()}\nПользователей: {len(db['users'])}",
+            )
+        except Exception as e:
+            logging.warning("Не удалось отправить бэкап админу %s: %s", admin, e)
+
+
+async def backup_loop() -> None:
+    while True:
+        now = datetime.now()
+        target = now.replace(hour=BACKUP_HOUR, minute=0, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        await asyncio.sleep((target - now).total_seconds())
+        try:
+            await send_backup()
+        except Exception as e:
+            logging.warning("Ошибка бэкапа: %s", e)
+
+
+# ───────────────────────── ЗАПУСК ─────────────────────────
+async def main():
+    global bot
+    logging.basicConfig(level=logging.INFO)
+
+    if TOKEN.startswith("PASTE") or ":" not in TOKEN:
+        raise SystemExit(
+            "Токен не задан! Получи новый у @BotFather (/revoke) и укажи его в BOT_TOKEN или в TOKEN."
+        )
+
+    bot = Bot(token=TOKEN)
+    await bot.delete_webhook(drop_pending_updates=False)
+
+    backup_task = asyncio.create_task(backup_loop())
+    try:
+        await dp.start_polling(bot)
+    finally:
+        backup_task.cancel()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
